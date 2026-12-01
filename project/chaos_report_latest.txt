@@ -1,0 +1,107 @@
+======================================================================
+  DevOps Chaos Engineering & Self-Healing Report
+  실행 시각: 2026-12-01 12:31:29 KST
+  컨텍스트: minikube
+======================================================================
+
+[12:31:29] [사전 점검] 클러스터 및 초기 Pod 상태 확인
+NAME       STATUS   ROLES           AGE     VERSION   INTERNAL-IP    EXTERNAL-IP   OS-IMAGE                         KERNEL-VERSION                              CONTAINER-RUNTIME
+minikube   Ready    control-plane   7m30s   v1.37.0   192.168.49.2   <none>        Debian GNU/Linux 12 (bookworm)   6.18.40.1-microsoft-standard-WSL2 (amd64)   containerd://2.3.4
+
+NAME                        READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/guestbook   3/3     3            3           7m24s
+deployment.apps/redis       1/1     1            1           7m24s
+
+NAME                 TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)        AGE
+service/guestbook    NodePort    10.108.22.187   <none>        80:30080/TCP   7m24s
+service/kubernetes   ClusterIP   10.96.0.1       <none>        443/TCP        7m28s
+service/redis        ClusterIP   10.107.221.97   <none>        6379/TCP       7m24s
+
+NAME                            READY   STATUS    RESTARTS   AGE
+pod/guestbook-c548d466f-jt2zd   1/1     Running   0          5m57s
+pod/guestbook-c548d466f-m7h9z   1/1     Running   0          6m4s
+pod/guestbook-c548d466f-vbcld   1/1     Running   0          5m51s
+pod/redis-57d7f66958-7pts8      1/1     Running   0          7m21s
+
+[12:31:30] Argo CD Application(guestbook) 감지됨:
+NAME        SYNC STATUS   HEALTH STATUS
+guestbook   Synced        Healthy
+
+----------------------------------------------------------------------
+[실험 1] Pod 강제 삭제(Chaos Monkey) 중 서비스 무중단 및 ReplicaSet 복구
+----------------------------------------------------------------------
+[12:31:30] 클러스터 내부 부하 클라이언트(chaos-client, busybox:1.37) 기동 중...
+[12:31:37] 타깃 Pod 강제 삭제 실행: guestbook-c548d466f-jt2zd (목표 replicas=3)
+  - 삭제된 Pod: guestbook-c548d466f-jt2zd
+  - ReplicaSet 완전 복구 소요 시간: 31초
+  - 부하 요청 총계: 120건 (성공: 120건, 실패: 0건)
+  - 서비스 무중단율(200 OK): 100.00%
+  - 응답에 참여한 서로 다른 Pod 수: 4개
+NAME                        READY   STATUS    RESTARTS   AGE
+guestbook-c548d466f-m7h9z   1/1     Running   0          6m47s
+guestbook-c548d466f-vbcld   1/1     Running   0          6m34s
+guestbook-c548d466f-z9l5l   1/1     Running   0          35s
+
+----------------------------------------------------------------------
+[실험 2] 수동 스케일 변경(Drift) 시 Argo CD selfHeal 자동 복구 검증
+----------------------------------------------------------------------
+[12:32:12] 수동 명령으로 replicas를 7로 변경 (Git 선언값=3과 의도적 Drift 유발)
+  - Drift 직후 Deployment spec.replicas: 3
+  - Argo CD selfHeal 복원 완료: spec.replicas=3 (소요 시간: 1초)
+NAME        SYNC STATUS   HEALTH STATUS
+guestbook   Synced        Healthy
+
+----------------------------------------------------------------------
+[실험 3] Redis 중단 시 Readiness Probe(/readyz 503) 격리 및 자동 복구
+----------------------------------------------------------------------
+[12:32:13] 실험 중 Redis 축소가 selfHeal로 즉시 복원되지 않도록 Argo CD auto-sync 일시 해제
+[12:32:14] Redis Deployment replicas=0 축소 (DB 장애 시뮬레이션)
+  - Readiness Probe 503 격리 감지 소요 시간: 15초
+NAME                        READY   STATUS        RESTARTS   AGE
+guestbook-c548d466f-ksrx5   0/1     Terminating   0          17s
+guestbook-c548d466f-m7h9z   0/1     Running       0          7m4s
+guestbook-c548d466f-q66r8   0/1     Terminating   0          17s
+guestbook-c548d466f-sljtr   0/1     Terminating   0          17s
+guestbook-c548d466f-vbcld   0/1     Running       0          6m51s
+guestbook-c548d466f-z9l5l   0/1     Running       0          52s
+guestbook-c548d466f-zcrxn   0/1     Terminating   0          17s
+  - /readyz 직접 점검:
+HTTP 503 {"reason":"redis ping failed","status":"not ready"}
+  - Service EndpointSlice 상태 (ready=false 확인):
+10.244.0.8 ready=false
+10.244.0.10 ready=false
+10.244.0.26 ready=false
+10.244.0.27 ready=false
+10.244.0.28 ready=false
+10.244.0.29 ready=false
+10.244.0.30 ready=false
+[12:32:29] Redis Deployment replicas=1 복구 실행
+  - Redis 복구 후 Readiness 자동 복귀 소요 시간: 5초
+NAME                        READY   STATUS        RESTARTS   AGE
+guestbook-c548d466f-ksrx5   0/1     Terminating   0          22s
+guestbook-c548d466f-m7h9z   1/1     Running       0          7m9s
+guestbook-c548d466f-q66r8   0/1     Terminating   0          22s
+guestbook-c548d466f-sljtr   0/1     Terminating   0          22s
+guestbook-c548d466f-vbcld   1/1     Running       0          6m56s
+guestbook-c548d466f-z9l5l   1/1     Running       0          57s
+guestbook-c548d466f-zcrxn   0/1     Terminating   0          22s
+redis-57d7f66958-9pwwj      1/1     Running       0          5s
+  - 복구 후 Service EndpointSlice 상태:
+10.244.0.8 ready=true
+10.244.0.10 ready=true
+10.244.0.26 ready=true
+10.244.0.27 ready=false
+10.244.0.28 ready=false
+10.244.0.29 ready=false
+10.244.0.30 ready=false
+
+[12:32:35] Argo CD syncPolicy (prune/selfHeal) 복원 완료
+======================================================================
+  최종 요약 (발표 및 project/README.md 기록용)
+======================================================================
+  1) Chaos Monkey (Pod 삭제): 무중단율 100.00% (120/120), 복구 31초, 분산 Pod 4개
+  2) GitOps selfHeal (Drift): 수동 replicas=7 -> 3 자동 복원 (1초)
+  3) Readiness 503 격리: 장애 감지 15초, Redis 복구 후 자동 투입 5초
+  * 리포트 저장 위치: /home/cjh3cjh/devops/project/chaos_report_latest.txt
+======================================================================
+[12:32:35] 정리(cleanup) 수행 중...
